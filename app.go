@@ -17,6 +17,7 @@ import (
 	"github.com/bdrtr/hush/internal/core"
 	"github.com/bdrtr/hush/internal/ctx"
 	"github.com/bdrtr/hush/internal/router"
+	"github.com/bdrtr/hush/obs"
 	"github.com/bdrtr/hush/transport"
 	fhtransport "github.com/bdrtr/hush/transport/fasthttp"
 )
@@ -36,9 +37,10 @@ type App struct {
 	cdc    codec.Appender
 	router *router.Router
 
-	global []Handler
-	routes []*routeDef
-	trans  transport.Transport
+	global  []Handler
+	routes  []*routeDef
+	trans   transport.Transport
+	metrics *obs.Metrics
 
 	notFoundChain   []Handler
 	notAllowedChain []Handler
@@ -55,10 +57,15 @@ func New(opts ...Option) *App {
 	if cfg.GOMEMLIMIT != "" {
 		applyMemLimit(cfg.GOMEMLIMIT)
 	}
+	var m *obs.Metrics
+	if cfg.MetricsEnabled {
+		m = obs.New(cfg.MetricsShards)
+	}
 	return &App{
-		cfg:    cfg,
-		cdc:    cfg.Codec,
-		router: router.NewRouter(),
+		cfg:     cfg,
+		cdc:     cfg.Codec,
+		router:  router.NewRouter(),
+		metrics: m,
 	}
 }
 
@@ -234,7 +241,29 @@ func (a *App) selectTransport() transport.Transport {
 
 // core assembles the frozen Core from the current router + fallback chains.
 func (a *App) core() *core.Core {
-	return core.New(a.router, a.cdc, a.notFoundChain, a.notAllowedChain)
+	return core.New(a.router, a.cdc, a.notFoundChain, a.notAllowedChain, a.metrics)
+}
+
+// Stats returns a summed snapshot of the built-in counters (zero value if metrics
+// are disabled).
+func (a *App) Stats() obs.Snapshot {
+	if a.metrics == nil {
+		return obs.Snapshot{}
+	}
+	return a.metrics.Snapshot()
+}
+
+// ServeMetrics registers a JSON metrics endpoint at path. Call before Run.
+func (a *App) ServeMetrics(path string) {
+	a.GET(path, func(c *Ctx) {
+		s := a.Stats()
+		buf, err := c.Codec().MarshalAppend(c.Scratch(), &s)
+		if err != nil {
+			c.Fail(500, "metrics encode error")
+			return
+		}
+		c.WriteEncoded(200, c.Codec().ContentType(), buf)
+	}).WithSummary("Runtime metrics").WithTags("meta")
 }
 
 // Run freezes the route table, selects the transport, and serves addr until the

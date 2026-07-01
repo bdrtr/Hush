@@ -143,6 +143,37 @@ func TestOpenAPIGenerated(t *testing.T) {
 	}
 }
 
+func TestMetrics(t *testing.T) {
+	app := buildApp()
+	d := app.Dispatcher()
+	d.Dispatch(&mockIO{method: "GET", path: "/health"})                        // 200
+	d.Dispatch(&mockIO{method: "GET", path: "/ghost"})                         // 404
+	d.Dispatch(&mockIO{method: "POST", path: "/v1/hello", body: []byte(`{}`)}) // 400
+	s := app.Stats()
+	if s.Requests != 3 {
+		t.Fatalf("requests = %d, want 3", s.Requests)
+	}
+	if s.ClientErrors != 2 {
+		t.Fatalf("client_errors = %d, want 2", s.ClientErrors)
+	}
+	if s.ServerErrors != 0 {
+		t.Fatalf("server_errors = %d, want 0", s.ServerErrors)
+	}
+	if s.InFlight != 0 {
+		t.Fatalf("in_flight = %d, want 0", s.InFlight)
+	}
+}
+
+func TestMetricsDisabled(t *testing.T) {
+	app := New(WithMetrics(false))
+	app.GET("/x", func(c *Ctx) { c.String(200, "ok") })
+	d := app.Dispatcher()
+	d.Dispatch(&mockIO{method: "GET", path: "/x"})
+	if s := app.Stats(); s.Requests != 0 {
+		t.Fatalf("disabled metrics should stay zero, got %+v", s)
+	}
+}
+
 func BenchmarkDispatchStatic(b *testing.B) {
 	d := buildApp().Dispatcher()
 	b.ReportAllocs()

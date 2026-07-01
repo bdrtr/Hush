@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/bdrtr/hush"
+	"github.com/bdrtr/hush/middleware"
 )
 
 // BidRequest is an RTB-style bid request body.
@@ -32,6 +33,13 @@ func main() {
 		hush.WithOpenAPIInfo("Hush Example API", "0.1.0", "Ultra-low-latency RPC demo"),
 	)
 
+	// Optional built-in middleware. None of these are on the hot path unless added.
+	app.Use(
+		middleware.Recover(),
+		middleware.RequestID(),
+		middleware.SecureHeaders(),
+	)
+
 	// Type-safe RPC handler — codec and transport are invisible.
 	hush.Handle(app, "POST", "/v1/bid",
 		func(c *hush.Ctx, in *BidRequest) (*BidResponse, error) {
@@ -52,6 +60,7 @@ func main() {
 	})
 
 	app.ServeSwaggerUI("/docs")
+	app.ServeMetrics("/metrics")
 
 	addr := os.Getenv("HUSH_ADDR")
 	if addr == "" {

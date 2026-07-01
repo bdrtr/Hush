@@ -65,6 +65,9 @@ type Config struct {
 	OpenAPITitle       string
 	OpenAPIVersion     string
 	OpenAPIDescription string
+
+	MetricsEnabled bool
+	MetricsShards  int
 }
 
 func defaultConfig() Config {
@@ -80,6 +83,9 @@ func defaultConfig() Config {
 		Name:         "hush",
 
 		OpenAPIVersion: "0.1.0",
+
+		MetricsEnabled: true,
+		MetricsShards:  1,
 	}
 }
 
@@ -112,6 +118,10 @@ func WithName(s string) Option { return func(cfg *Config) { cfg.Name = s } }
 
 // WithGOMEMLIMIT sets a soft heap ceiling (e.g. "6GiB"). Applied at New().
 func WithGOMEMLIMIT(s string) Option { return func(cfg *Config) { cfg.GOMEMLIMIT = s } }
+
+// WithMetrics enables or disables the built-in per-shard atomic counters. Disabled
+// removes all metric overhead from the hot path.
+func WithMetrics(enabled bool) Option { return func(cfg *Config) { cfg.MetricsEnabled = enabled } }
 
 // WithOpenAPIInfo sets the OpenAPI document title/version/description.
 func WithOpenAPIInfo(title, version, description string) Option {
