@@ -1,0 +1,19 @@
+# Binaries
+/example/example
+/bench/bench
+*.test
+*.out
+*.prof
+
+# Env / local
+.env
+.env.*
+*.local
+
+# Editor
+.idea/
+.vscode/
+*.swp
+
+# Go
+vendor/
