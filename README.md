@@ -102,12 +102,18 @@ shim.
 - **v0 — core (done):** frozen public API, fasthttp/prefork tier, zero-alloc lock-free
   router (proven above), generics `Handle[In,Out]` + `BindBody[T]`, sonic JSON codec,
   auto OpenAPI/Swagger, race-clean.
-- **v1 — hardening:** end-to-end zero-alloc handler path, per-core 64B-padded metrics,
-  async structured logging, sharded rate-limit/cache, binary `hushrpc` codec, real
-  wrk2/bombardier tail-latency suite, CI 0-B/op gate.
-- **v2 — transport prototypes:** io_uring proactor tier (pure-Go, kernel-probed, graceful
-  fallback), per-core CPU-pinned shared-nothing runtime (build-tagged), gnet baseline.
+- **v1 — hardening (in progress):** ✅ per-core 64B-padded metrics, middleware suite
+  (Recover/RequestID/Logger/CORS/SecureHeaders), bombardier load harness. ⏳ end-to-end
+  zero-alloc handler path, binary `hushrpc` codec, wrk2 tail-latency suite, CI 0-B/op gate.
+- **v2 — transport prototypes (in progress):** ✅ `TierNet` portable raw HTTP/1
+  (own connection loop, reuses fasthttp parser); ✅ `TierIOUring` io_uring **proactor**
+  tier — kernel-probed, single-owner submit/reap, graceful fallback to fasthttp, serves
+  real HTTP verified on Linux 6.17. ⏳ multishot/registered-buffers, per-core CPU-pinned
+  runtime, gnet baseline.
 - **v3 — research:** AF_XDP / kernel bypass (stub + feasibility only).
+
+**All three working tiers (fasthttp, net, io_uring) serve the identical handlers with
+zero source changes** — the transport-swap thesis, proven end to end.
 
 Positioning honesty: Hush is *shared-nothing-inspired*, not a Go Seastar. Go's global GC
 and migrating scheduler set the ceiling, so the primary tail-latency lever is the

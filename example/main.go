@@ -27,8 +27,11 @@ func main() {
 	// HUSH_TIER=net selects the portable raw tier; default is fasthttp. The same
 	// handlers below run unchanged either way.
 	tier := hush.TierFastHTTP
-	if os.Getenv("HUSH_TIER") == "net" {
+	switch os.Getenv("HUSH_TIER") {
+	case "net":
 		tier = hush.TierNet
+	case "iouring":
+		tier = hush.TierIOUring // probes; falls back to fasthttp if unavailable
 	}
 
 	app := hush.New(

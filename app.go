@@ -20,6 +20,7 @@ import (
 	"github.com/bdrtr/hush/obs"
 	"github.com/bdrtr/hush/transport"
 	fhtransport "github.com/bdrtr/hush/transport/fasthttp"
+	iouringtransport "github.com/bdrtr/hush/transport/iouring"
 	rawtransport "github.com/bdrtr/hush/transport/raw"
 )
 
@@ -246,6 +247,18 @@ func (a *App) selectTransport() transport.Transport {
 			IdleTimeout:  a.cfg.IdleTimeout,
 			Name:         a.cfg.Name,
 		})
+	case TierIOUring:
+		iou := iouringtransport.New(iouringtransport.Options{
+			Addr:        a.cfg.Addr,
+			MaxBodySize: a.cfg.MaxBodySize,
+			Name:        a.cfg.Name,
+		})
+		if ok, reason := iou.Probe(); ok {
+			return iou
+		} else {
+			log.Printf("hush: io_uring tier unavailable (%s); falling back to fasthttp (handlers unchanged)", reason)
+			return fh
+		}
 	default:
 		log.Printf("hush: transport tier %q is not built in this version; falling back to fasthttp (handlers unchanged)", a.cfg.Tier)
 		return fh

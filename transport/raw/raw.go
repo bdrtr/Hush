@@ -108,10 +108,38 @@ var (
 	bwPool = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, 8192) }}
 )
 
-// serveConn runs the keep-alive request loop for a single connection, reusing
-// fasthttp's parser/serializer. This is the loop the io_uring tier reuses verbatim,
-// substituting only conn's Read/Write.
+// ConnOptions configures ServeConn.
+type ConnOptions struct {
+	MaxBodySize  int
+	ReadTimeout  time.Duration
+	WriteTimeout time.Duration
+	IdleTimeout  time.Duration
+	Name         string
+	// ForceClose serves exactly one request per connection, then closes it. The
+	// io_uring prototype sets this because it has no read deadline yet and would
+	// otherwise block forever on an idle keep-alive read.
+	ForceClose bool
+}
+
+func (t *Transport) connOptions() ConnOptions {
+	return ConnOptions{
+		MaxBodySize:  t.opts.MaxBodySize,
+		ReadTimeout:  t.opts.ReadTimeout,
+		WriteTimeout: t.opts.WriteTimeout,
+		IdleTimeout:  t.opts.IdleTimeout,
+		Name:         t.opts.Name,
+	}
+}
+
 func (t *Transport) serveConn(conn net.Conn, d transport.Dispatcher) {
+	ServeConn(conn, d, t.connOptions())
+}
+
+// ServeConn runs the HTTP/1 keep-alive request loop over a single connection,
+// reusing fasthttp's parser/serializer and dispatching to d. It is exported so
+// alternate transports (io_uring) can drive their own connections through the same
+// battle-tested loop, swapping only how bytes move on and off the socket.
+func ServeConn(conn net.Conn, d transport.Dispatcher, o ConnOptions) {
 	defer conn.Close()
 
 	br := brPool.Get().(*bufio.Reader)
@@ -126,14 +154,14 @@ func (t *Transport) serveConn(conn net.Conn, d transport.Dispatcher) {
 	}()
 
 	for {
-		if t.opts.IdleTimeout > 0 {
-			_ = conn.SetReadDeadline(time.Now().Add(t.opts.IdleTimeout))
+		if o.IdleTimeout > 0 {
+			_ = conn.SetReadDeadline(time.Now().Add(o.IdleTimeout))
 		}
 
 		req := fh.AcquireRequest()
 		var err error
-		if t.opts.MaxBodySize > 0 {
-			err = req.ReadLimitBody(br, t.opts.MaxBodySize)
+		if o.MaxBodySize > 0 {
+			err = req.ReadLimitBody(br, o.MaxBodySize)
 		} else {
 			err = req.Read(br)
 		}
@@ -147,16 +175,16 @@ func (t *Transport) serveConn(conn net.Conn, d transport.Dispatcher) {
 		d.Dispatch(io)
 		releaseIO(io)
 
-		keepAlive := !req.Header.ConnectionClose()
-		if t.opts.Name != "" {
-			resp.Header.SetServer(t.opts.Name)
+		keepAlive := !req.Header.ConnectionClose() && !o.ForceClose
+		if o.Name != "" {
+			resp.Header.SetServer(o.Name)
 		}
 		if !keepAlive {
 			resp.Header.SetConnectionClose()
 		}
 
-		if t.opts.WriteTimeout > 0 {
-			_ = conn.SetWriteDeadline(time.Now().Add(t.opts.WriteTimeout))
+		if o.WriteTimeout > 0 {
+			_ = conn.SetWriteDeadline(time.Now().Add(o.WriteTimeout))
 		}
 		werr := resp.Write(bw)
 		if werr == nil {
