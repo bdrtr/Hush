@@ -29,6 +29,11 @@ const (
 	TierPerCore
 	// TierAFXDP is the kernel-bypass research tier (v3, stub only).
 	TierAFXDP
+	// TierNet is the portable stdlib-net raw HTTP/1 tier: Hush owns the connection
+	// loop and keep-alive while reusing fasthttp's parser/serializer. It is the
+	// substrate the io_uring tier builds on, and a real second backend proving the
+	// transport seam.
+	TierNet
 )
 
 func (t Tier) String() string {
@@ -43,6 +48,8 @@ func (t Tier) String() string {
 		return "percore"
 	case TierAFXDP:
 		return "afxdp"
+	case TierNet:
+		return "net"
 	}
 	return "unknown"
 }

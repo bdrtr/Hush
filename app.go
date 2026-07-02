@@ -20,6 +20,7 @@ import (
 	"github.com/bdrtr/hush/obs"
 	"github.com/bdrtr/hush/transport"
 	fhtransport "github.com/bdrtr/hush/transport/fasthttp"
+	rawtransport "github.com/bdrtr/hush/transport/raw"
 )
 
 // Ctx is the per-request context handed to every handler. It is re-exported from
@@ -233,10 +234,22 @@ func (a *App) selectTransport() transport.Transport {
 		Concurrency:  a.cfg.Concurrency,
 		Name:         a.cfg.Name,
 	})
-	if a.cfg.Tier != TierFastHTTP {
+	switch a.cfg.Tier {
+	case TierFastHTTP:
+		return fh
+	case TierNet:
+		return rawtransport.New(rawtransport.Options{
+			Addr:         a.cfg.Addr,
+			MaxBodySize:  a.cfg.MaxBodySize,
+			ReadTimeout:  a.cfg.ReadTimeout,
+			WriteTimeout: a.cfg.WriteTimeout,
+			IdleTimeout:  a.cfg.IdleTimeout,
+			Name:         a.cfg.Name,
+		})
+	default:
 		log.Printf("hush: transport tier %q is not built in this version; falling back to fasthttp (handlers unchanged)", a.cfg.Tier)
+		return fh
 	}
-	return fh
 }
 
 // core assembles the frozen Core from the current router + fallback chains.

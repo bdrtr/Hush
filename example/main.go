@@ -24,8 +24,15 @@ type BidResponse struct {
 }
 
 func main() {
+	// HUSH_TIER=net selects the portable raw tier; default is fasthttp. The same
+	// handlers below run unchanged either way.
+	tier := hush.TierFastHTTP
+	if os.Getenv("HUSH_TIER") == "net" {
+		tier = hush.TierNet
+	}
+
 	app := hush.New(
-		hush.WithTransport(hush.TierFastHTTP), // ← one line to TierIOUring / TierPerCore later
+		hush.WithTransport(tier), // ← one line to TierIOUring / TierPerCore later
 		hush.WithPrefork(false),
 		hush.WithGOMEMLIMIT("2GiB"),
 		hush.WithMaxBodySize(1<<20),
