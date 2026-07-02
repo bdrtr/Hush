@@ -3,7 +3,7 @@
   <p><strong>Ultra-low-latency, type-safe, zero-allocation Go microservice/RPC core.</strong></p>
   <p><em>Sessiz. Ama yıkıcı hızlı.</em> — Silent. But brutally fast.</p>
 
-  <code>Go 1.25+</code> · <code>fasthttp + sonic (SIMD JSON)</code> · <code>generics</code> · <code>0 B/op hot path</code>
+  <code>Go 1.25+</code> · <code>fasthttp + sonic (SIMD JSON)</code> · <code>generics</code> · <code>0 B/op routing</code> · <code>pluggable transports</code>
 </div>
 
 ---
@@ -14,20 +14,26 @@ framework that happens to be fast — its single design axis is latency, and eve
 decision serves it.
 
 The bet: a handler you write against Hush runs **byte-for-byte unchanged** from a
-prefork fasthttp baseline up to an io_uring per-core shared-nothing runtime. Climbing
-the performance ladder is one config option, never a rewrite.
+prefork fasthttp baseline up to an io_uring proactor runtime. Climbing the performance
+ladder is one config option, never a rewrite — and this is real today: the same
+handlers below already run on three different transports.
 
 ```go
 app := hush.New(
-    hush.WithTransport(hush.TierFastHTTP), // ← later: TierIOUring / TierPerCore, handlers unchanged
+    hush.WithTransport(hush.TierFastHTTP), // ← swap for TierNet / TierIOUring, handlers unchanged
     hush.WithPrefork(true),
     hush.WithGOMEMLIMIT("6GiB"),
 )
 
-// Type-safe RPC: In is decoded+validated, Out is encoded — no interface{}, no cast,
+app.Use(middleware.Recover(), middleware.RequestID(), middleware.SecureHeaders())
+
+// Type-safe RPC: In is decoded + validated, Out is encoded — no interface{}, no cast,
 // no reflection on the hot path. The codec (JSON now, binary hushrpc later) is invisible.
 hush.Handle(app, "POST", "/v1/bid",
     func(c *hush.Ctx, in *BidRequest) (*BidResponse, error) {
+        if in.Floor < 0 {
+            return nil, hush.NewError(422, "floor must be non-negative")
+        }
         return &BidResponse{Price: in.Floor * 1.15, CampaignID: "c-42"}, nil
     },
     hush.WithBody[BidRequest](),
@@ -36,7 +42,8 @@ hush.Handle(app, "POST", "/v1/bid",
 )
 
 app.GET("/health", func(c *hush.Ctx) { c.String(200, "ok") })
-app.ServeSwaggerUI("/docs")   // OpenAPI 3.0 + UI, generated from the same metadata
+app.ServeSwaggerUI("/docs")     // OpenAPI 3.0 + Swagger UI, generated from the same metadata
+app.ServeMetrics("/metrics")    // per-shard atomic counters as JSON
 app.Run(":8091")
 ```
 
@@ -48,15 +55,18 @@ fasthttp is a superb HTTP *library*, not a *framework*. Hush adds, on top of it:
 |---|---|---|
 | Type safety | `interface{}`, manual bind | `Handle[In,Out]`, monomorphized, no `any` on the hot path |
 | Routing | roll your own | frozen immutable table, `atomic.Pointer` swap — **no RWMutex** |
-| Transport | fasthttp only | fasthttp → gnet → io_uring → per-core, **handlers unchanged** |
-| RPC | none | (roadmap) drpc-style binary framing sharing one router core |
-| Observability | none | (roadmap) per-core 64B-padded atomic counters, async structured logs |
-| Docs | none | auto OpenAPI 3.0 + Swagger UI from one declaration |
-| Alloc guarantee | manual discipline | mechanical 0 B/op CI gate |
+| Transport | fasthttp only | fasthttp / net / io_uring, **handlers unchanged** (per-core & gnet on the roadmap) |
+| Observability | none | ✅ per-shard 64B cache-line-padded atomic counters + JSON `/metrics` |
+| Middleware | none | ✅ Recover / RequestID / Logger / CORS / SecureHeaders |
+| Docs | none | ✅ auto OpenAPI 3.0 + Swagger UI from one declaration |
+| RPC | none | drpc-style binary framing sharing one router core *(roadmap)* |
+| Alloc guarantee | manual discipline | proven 0 B/op routing; mechanical CI gate *(roadmap)* |
 
-## Benchmarks — routing (the marquee)
+## Benchmarks
 
-Measured on an **AMD Ryzen 7 8845HS**, Go 1.26, `go test -bench -benchmem`:
+All figures on an **AMD Ryzen 7 8845HS**, Go 1.26.
+
+### Routing (in-process, the marquee) — `go test -bench -benchmem ./internal/router/`
 
 | Operation | Hush | 0 B/op |
 | :--- | ---: | :---: |
@@ -66,15 +76,42 @@ Measured on an **AMD Ryzen 7 8845HS**, Go 1.26, `go test -bench -benchmem`:
 
 Static lookup is an open-addressed xxhash probe; params/wildcards walk an iterative
 segment trie, writing captures straight into the pooled context. Zero allocation, no
-locks, single atomic load.
+locks, a single atomic load.
 
-> These numbers measure the **routing layer**. End-to-end request-path zero-alloc is a
-> v1 hardening goal (see roadmap) — Hush ships honest measurements, not marketing.
+### End-to-end (`bench/load.sh`, bombardier, 8 cores, `GET /health`)
+
+| Transport | req/sec | note |
+| :--- | ---: | :--- |
+| `TierNet` (raw HTTP/1) | ~452k | own conn loop, reuses fasthttp parser |
+| `TierFastHTTP` (default) | ~441k | fasthttp + prefork |
+| `TierIOUring` (proactor) | ~22k | **prototype — not yet optimized** |
+
+> **Honesty over marketing.** The io_uring tier is a *correct* proactor prototype, not a
+> fast one: it serves one request per connection (no read deadline yet) and issues each
+> op as a synchronous submit/wait/reap with no multishot, registered buffers, or
+> batching. That is exactly why io_uring is **benchmark-gated and never a default** —
+> the speedups come from the optimizations still on the roadmap. Closed-loop `req/sec`
+> is a throughput ceiling, not a tail-latency figure; use `wrk2 -R<rate>` for tails
+> (see `bench/README.md`).
+
+## Transports
+
+One config option selects the serving tier; the router, context, codec and every
+handler are byte-identical across all of them.
+
+```go
+hush.New(hush.WithTransport(hush.TierFastHTTP)) // default, always available
+hush.New(hush.WithTransport(hush.TierNet))      // portable raw HTTP/1
+hush.New(hush.WithTransport(hush.TierIOUring))  // io_uring proactor; probes, falls back to fasthttp
+```
+
+The example honours `HUSH_TIER=net|iouring` (and `HUSH_ADDR`) so you can A/B the same
+binary across tiers.
 
 ## Architecture
 
-One frozen, type-safe public API sits above four escalating transport tiers, all
-consuming the identical `Core`:
+One frozen, type-safe public API sits above escalating transport tiers, all consuming
+the identical `Core`:
 
 ```
         hush.New(WithTransport(...))          ← single config point
@@ -87,36 +124,53 @@ consuming the identical `Core`:
                      │  Dispatch(io)
    ┌───────────┬─────┴─────┬───────────┬──────────┐
    ▼           ▼           ▼           ▼          ▼
- Tier0/1    Tier1.5      Tier2a      Tier2b     Tier3
- fasthttp    gnet        io_uring   per-core    AF_XDP
- +REUSEPORT  (epoll)     proactor   pinned      (research)
- (DEFAULT)   (roadmap)   (roadmap)  (roadmap)   (stub)
+ fasthttp     net       io_uring    per-core    AF_XDP
+ +REUSEPORT   raw/1     proactor    pinned      (research)
+ ✅ DEFAULT   ✅        ✅ proto    roadmap     stub
 ```
 
-The request hot path never knows which transport delivered its bytes. The single
-`any` boundary is the codec, crossed exactly once per request inside a monomorphized
-shim.
+The request hot path never knows which transport delivered its bytes. The single `any`
+boundary is the codec, crossed exactly once per request inside a monomorphized shim.
+The io_uring tier reuses the raw tier's exact serve loop and swaps only how bytes move
+on and off the socket.
+
+## Layout
+
+```
+hush/                 public facade: New, App, Handle[In,Out], BindBody[T], Encode[T], middleware wiring
+├── unsafex/          the single audited b2s/s2b/CopyString home (fuzzed, race-tested)
+├── codec/ + codec/json  Codec/Appender seam; sonic (SIMD) JSON default
+├── transport/        Transport/Listener/Conn/IO/Dispatcher leaf interfaces
+│   ├── fasthttp/      Tier 0/1 — fasthttp + SO_REUSEPORT prefork (default)
+│   ├── raw/           TierNet — portable raw HTTP/1 (owns the conn loop)
+│   └── iouring/       TierIOUring — io_uring proactor (Linux), single-owner submit/reap
+├── internal/
+│   ├── ctx/           pooled Ctx: inline [32]Param, typed slots, request-lifetime views
+│   ├── router/        immutable Table, atomic.Pointer swap, xxhash static + segment trie
+│   └── core/          frozen dispatcher shared by every tier
+├── obs/               per-shard 64B-padded atomic counters
+├── middleware/        Recover / RequestID / Logger / CORS / SecureHeaders
+├── openapi/           boot-only OpenAPI 3.0 generation
+├── bench/             wrk2/bombardier harness + methodology
+└── example/           runnable server (HUSH_TIER, HUSH_ADDR)
+```
 
 ## Status & roadmap
 
 - **v0 — core (done):** frozen public API, fasthttp/prefork tier, zero-alloc lock-free
   router (proven above), generics `Handle[In,Out]` + `BindBody[T]`, sonic JSON codec,
   auto OpenAPI/Swagger, race-clean.
-- **v1 — hardening (in progress):** ✅ per-core 64B-padded metrics, middleware suite
-  (Recover/RequestID/Logger/CORS/SecureHeaders), bombardier load harness. ⏳ end-to-end
-  zero-alloc handler path, binary `hushrpc` codec, wrk2 tail-latency suite, CI 0-B/op gate.
-- **v2 — transport prototypes (in progress):** ✅ `TierNet` portable raw HTTP/1
-  (own connection loop, reuses fasthttp parser); ✅ `TierIOUring` io_uring **proactor**
-  tier — kernel-probed, single-owner submit/reap, graceful fallback to fasthttp, serves
-  real HTTP verified on Linux 6.17. ⏳ multishot/registered-buffers, per-core CPU-pinned
-  runtime, gnet baseline.
+- **v1 — hardening (in progress):** ✅ per-shard padded metrics + `/metrics`, middleware
+  suite, bombardier load harness. ⏳ end-to-end zero-alloc handler path, binary `hushrpc`
+  codec, wrk2 tail-latency suite, CI 0-B/op gate.
+- **v2 — transport prototypes (in progress):** ✅ `TierNet` raw HTTP/1; ✅ `TierIOUring`
+  io_uring proactor (kernel-probed, single-owner submit/reap, graceful fallback, real
+  HTTP verified on Linux 6.17). ⏳ io_uring optimization (multishot, registered buffers,
+  keep-alive, batching), per-core CPU-pinned runtime, gnet baseline.
 - **v3 — research:** AF_XDP / kernel bypass (stub + feasibility only).
 
-**All three working tiers (fasthttp, net, io_uring) serve the identical handlers with
-zero source changes** — the transport-swap thesis, proven end to end.
-
-Positioning honesty: Hush is *shared-nothing-inspired*, not a Go Seastar. Go's global GC
-and migrating scheduler set the ceiling, so the primary tail-latency lever is the
+**Positioning honesty:** Hush is *shared-nothing-inspired*, not a Go Seastar. Go's global
+GC and migrating scheduler set the ceiling, so the primary tail-latency lever is the
 **zero-alloc hot path**; CPU-pinning and io_uring are measured, benchmark-gated
 experiments — never defaults.
 
