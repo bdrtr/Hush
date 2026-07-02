@@ -8,6 +8,7 @@ package iouring
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/bdrtr/hush/transport"
 )
@@ -17,6 +18,7 @@ type Options struct {
 	Addr        string
 	Entries     int
 	MaxBodySize int
+	IdleTimeout time.Duration
 	Name        string
 }
 

@@ -39,6 +39,7 @@ type Options struct {
 	Addr        string
 	Entries     int
 	MaxBodySize int
+	IdleTimeout time.Duration // per-read timeout via linked io_uring timeout (enables keep-alive)
 	Name        string
 }
 
@@ -56,6 +57,9 @@ type Transport struct {
 func New(opts Options) *Transport {
 	if opts.Entries <= 0 {
 		opts.Entries = 2048
+	}
+	if opts.IdleTimeout <= 0 {
+		opts.IdleTimeout = 30 * time.Second
 	}
 	return &Transport{opts: opts}
 }
@@ -133,10 +137,11 @@ func (t *Transport) Serve(ctx context.Context, d transport.Dispatcher) error {
 		_ = t.Shutdown(context.Background())
 	}()
 
+	// Keep-alive is safe now: each read is submitted with a linked io_uring timeout,
+	// so an idle connection's Recv is cancelled instead of blocking a goroutine forever.
 	connOpts := raw.ConnOptions{
 		MaxBodySize: t.opts.MaxBodySize,
 		Name:        t.opts.Name,
-		ForceClose:  true, // prototype: one request per connection (no read deadline yet)
 	}
 
 	for {
@@ -147,7 +152,7 @@ func (t *Transport) Serve(ctx context.Context, d transport.Dispatcher) error {
 			}
 			continue // transient accept error
 		}
-		go raw.ServeConn(&conn{rg: rg, fd: uintptr(res)}, d, connOpts)
+		go raw.ServeConn(&conn{rg: rg, fd: uintptr(res), readTimeout: t.opts.IdleTimeout}, d, connOpts)
 	}
 }
 
@@ -225,6 +230,49 @@ func (rg *ring) submit(op uring.Operation) (int32, error) {
 	}
 }
 
+// recv submits a Recv linked to a timeout: if no data arrives within timeout the
+// kernel cancels the Recv (-ECANCELED), so an idle keep-alive read never blocks a
+// goroutine forever. timeout <= 0 falls back to an untimed Recv.
+func (rg *ring) recv(fd uintptr, p []byte, timeout time.Duration) (int32, error) {
+	if timeout <= 0 {
+		return rg.submit(uring.Recv(fd, p, 0))
+	}
+	if rg.closed.Load() {
+		return 0, errRingClosed
+	}
+	udOp := rg.seq.Add(1)
+	udTo := rg.seq.Add(1)
+	chOp := make(chan int32, 1)
+	chTo := make(chan int32, 1) // reaper delivers here (buffered size 1); we never read it
+	rg.waiters.Store(udOp, chOp)
+	rg.waiters.Store(udTo, chTo)
+
+	rg.mu.Lock()
+	err := rg.r.QueueSQE(uring.Recv(fd, p, 0), uring.SqeIOLinkFlag, udOp)
+	if err == nil {
+		err = rg.r.QueueSQE(uring.LinkTimeout(timeout), 0, udTo)
+	}
+	if err == nil {
+		_, err = rg.r.Submit()
+	}
+	rg.mu.Unlock()
+	if err != nil {
+		rg.waiters.Delete(udOp)
+		rg.waiters.Delete(udTo)
+		return 0, err
+	}
+
+	select {
+	case res := <-chOp:
+		if res < 0 {
+			return res, syscall.Errno(-res) // -ECANCELED on idle timeout -> drop conn
+		}
+		return res, nil
+	case <-rg.done:
+		return 0, errRingClosed
+	}
+}
+
 // reap is the single owner of the completion queue: it drains CQEs and hands each
 // result to its waiter keyed by user_data.
 func (rg *ring) reap() {
@@ -264,12 +312,13 @@ func (rg *ring) close() error {
 // and writes serially, so at most one op is outstanding per conn) ---
 
 type conn struct {
-	rg *ring
-	fd uintptr
+	rg          *ring
+	fd          uintptr
+	readTimeout time.Duration
 }
 
 func (c *conn) Read(p []byte) (int, error) {
-	res, err := c.rg.submit(uring.Recv(c.fd, p, 0))
+	res, err := c.rg.recv(c.fd, p, c.readTimeout)
 	if err != nil {
 		return 0, err
 	}

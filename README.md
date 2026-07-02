@@ -84,15 +84,17 @@ locks, a single atomic load.
 | :--- | ---: | :--- |
 | `TierNet` (raw HTTP/1) | ~452k | own conn loop, reuses fasthttp parser |
 | `TierFastHTTP` (default) | ~441k | fasthttp + prefork |
-| `TierIOUring` (proactor) | ~22k | **prototype — not yet optimized** |
+| `TierIOUring` (proactor) | ~102k | **prototype — keep-alive on, deeper opts pending** |
 
-> **Honesty over marketing.** The io_uring tier is a *correct* proactor prototype, not a
-> fast one: it serves one request per connection (no read deadline yet) and issues each
-> op as a synchronous submit/wait/reap with no multishot, registered buffers, or
-> batching. That is exactly why io_uring is **benchmark-gated and never a default** —
-> the speedups come from the optimizations still on the roadmap. Closed-loop `req/sec`
-> is a throughput ceiling, not a tail-latency figure; use `wrk2 -R<rate>` for tails
-> (see `bench/README.md`).
+> **Honesty over marketing.** The io_uring tier is a *correct* proactor prototype, not
+> yet a fast one. Enabling keep-alive (each read submitted with a linked io_uring
+> timeout, so idle connections are cancelled instead of blocking) took it from ~22k to
+> ~102k req/sec — but it still issues each op as a synchronous submit/wait/reap with no
+> batched submission, multishot recv, or registered buffers. That is exactly why
+> io_uring is **benchmark-gated and never a default**: the rest of the gap closes only
+> with those optimizations, which are still on the roadmap. Closed-loop `req/sec` is a
+> throughput ceiling, not a tail-latency figure; use `wrk2 -R<rate>` for tails (see
+> `bench/README.md`).
 
 ## Transports
 

@@ -251,6 +251,7 @@ func (a *App) selectTransport() transport.Transport {
 		iou := iouringtransport.New(iouringtransport.Options{
 			Addr:        a.cfg.Addr,
 			MaxBodySize: a.cfg.MaxBodySize,
+			IdleTimeout: a.cfg.IdleTimeout,
 			Name:        a.cfg.Name,
 		})
 		if ok, reason := iou.Probe(); ok {
