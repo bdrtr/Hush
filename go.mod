@@ -1,6 +1,6 @@
 module github.com/bdrtr/hush
 
-go 1.25
+go 1.25.0
 
 require (
 	github.com/bytedance/sonic v1.15.2
@@ -8,6 +8,7 @@ require (
 	github.com/go-playground/validator/v10 v10.19.0
 	github.com/godzie44/go-uring v0.0.0-20250501163612-d16a9e597639
 	github.com/valyala/fasthttp v1.52.0
+	golang.org/x/sys v0.46.0
 )
 
 require (
@@ -28,6 +29,5 @@ require (
 	golang.org/x/arch v0.0.0-20210923205945-b76863e36670 // indirect
 	golang.org/x/crypto v0.22.0 // indirect
 	golang.org/x/net v0.24.0 // indirect
-	golang.org/x/sys v0.22.0 // indirect
 	golang.org/x/text v0.14.0 // indirect
 )

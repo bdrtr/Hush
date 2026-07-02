@@ -32,6 +32,8 @@ func main() {
 		tier = hush.TierNet
 	case "iouring":
 		tier = hush.TierIOUring // probes; falls back to fasthttp if unavailable
+	case "percore":
+		tier = hush.TierPerCore // probes; falls back to fasthttp if unavailable
 	}
 
 	app := hush.New(

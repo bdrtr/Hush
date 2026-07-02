@@ -82,9 +82,15 @@ locks, a single atomic load.
 
 | Transport | req/sec | note |
 | :--- | ---: | :--- |
-| `TierNet` (raw HTTP/1) | ~452k | own conn loop, reuses fasthttp parser |
-| `TierFastHTTP` (default) | ~441k | fasthttp + prefork |
-| `TierIOUring` (proactor) | ~102k | **prototype — keep-alive on, deeper opts pending** |
+| `TierNet` (raw HTTP/1) | ~484k | own conn loop, reuses fasthttp parser |
+| `TierFastHTTP` (default) | ~464k | fasthttp + prefork |
+| `TierPerCore` (pinned acceptors) | ~461k | SO_REUSEPORT + affinity; a wash at throughput |
+| `TierIOUring` (proactor) | ~96k | **prototype — keep-alive on, deeper opts pending** |
+
+The per-core tier is **not faster at throughput** — pinned acceptors help accept
+distribution, but Go migrates the worker goroutines and the GC/scheduler dominate, so
+any win would show only in p99.9 tails (measure with wrk2). This is exactly why it is
+benchmark-gated and never a default, as the design predicted. Honest data over hope.
 
 > **Honesty over marketing.** The io_uring tier is a *correct* proactor prototype, not
 > yet a fast one. Enabling keep-alive (each read submitted with a linked io_uring
@@ -128,7 +134,7 @@ the identical `Core`:
    ▼           ▼           ▼           ▼          ▼
  fasthttp     net       io_uring    per-core    AF_XDP
  +REUSEPORT   raw/1     proactor    pinned      (research)
- ✅ DEFAULT   ✅        ✅ proto    roadmap     stub
+ ✅ DEFAULT   ✅        ✅ proto    ✅ proto    stub
 ```
 
 The request hot path never knows which transport delivered its bytes. The single `any`
@@ -166,9 +172,11 @@ hush/                 public facade: New, App, Handle[In,Out], BindBody[T], Enco
   suite, bombardier load harness. ⏳ end-to-end zero-alloc handler path, binary `hushrpc`
   codec, wrk2 tail-latency suite, CI 0-B/op gate.
 - **v2 — transport prototypes (in progress):** ✅ `TierNet` raw HTTP/1; ✅ `TierIOUring`
-  io_uring proactor (kernel-probed, single-owner submit/reap, graceful fallback, real
-  HTTP verified on Linux 6.17). ⏳ io_uring optimization (multishot, registered buffers,
-  keep-alive, batching), per-core CPU-pinned runtime, gnet baseline.
+  io_uring proactor (kernel-probed, single-owner submit/reap, linked-timeout keep-alive,
+  graceful fallback, real HTTP on Linux 6.17); ✅ `TierPerCore` SO_REUSEPORT + affinity-
+  pinned acceptors (Linux, probed, falls back). All four tiers run the identical handlers.
+  ⏳ deeper io_uring opts (multishot recv, registered buffers, batched submit/reap), gnet
+  baseline, wrk2 p99.9 gate.
 - **v3 — research:** AF_XDP / kernel bypass (stub + feasibility only).
 
 **Positioning honesty:** Hush is *shared-nothing-inspired*, not a Go Seastar. Go's global

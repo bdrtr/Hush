@@ -21,6 +21,7 @@ import (
 	"github.com/bdrtr/hush/transport"
 	fhtransport "github.com/bdrtr/hush/transport/fasthttp"
 	iouringtransport "github.com/bdrtr/hush/transport/iouring"
+	percoretransport "github.com/bdrtr/hush/transport/percore"
 	rawtransport "github.com/bdrtr/hush/transport/raw"
 )
 
@@ -258,6 +259,21 @@ func (a *App) selectTransport() transport.Transport {
 			return iou
 		} else {
 			log.Printf("hush: io_uring tier unavailable (%s); falling back to fasthttp (handlers unchanged)", reason)
+			return fh
+		}
+	case TierPerCore:
+		pc := percoretransport.New(percoretransport.Options{
+			Addr:         a.cfg.Addr,
+			MaxBodySize:  a.cfg.MaxBodySize,
+			ReadTimeout:  a.cfg.ReadTimeout,
+			WriteTimeout: a.cfg.WriteTimeout,
+			IdleTimeout:  a.cfg.IdleTimeout,
+			Name:         a.cfg.Name,
+		})
+		if ok, reason := pc.Probe(); ok {
+			return pc
+		} else {
+			log.Printf("hush: per-core tier unavailable (%s); falling back to fasthttp (handlers unchanged)", reason)
 			return fh
 		}
 	default:
