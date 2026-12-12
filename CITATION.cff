@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "Hush: A typesafe, high-performance web framework for Go"
+abstract: "A next-generation, typesafe and high-performance web framework for Go, built for backend services under heavy load."
+authors:
+  - given-names: "Bedir Tuğra"
+    family-names: "Karaabalı"
+    orcid: "https://orcid.org/0009-0006-0534-4904"
+repository-code: "https://github.com/bdrtr/Hush"
+license: [MIT, Apache-2.0]
+keywords: ["web-framework", "backend", "high-performance", "go"]
